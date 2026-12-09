@@ -5,8 +5,12 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import org.junit.jupiter.api.Nested;
@@ -225,6 +229,112 @@ class LayeredEvaluationContextTest {
             assertNotNull(layeredContext.keySet());
             assertEquals(apiContext.asMap(), layeredContext.asMap());
             assertEquals(apiContext.asUnmodifiableMap(), layeredContext.asUnmodifiableMap());
+        }
+
+        @Test
+        void mapsShareTheValuesThatCannotChange() {
+            EvaluationContext invocation = immutableContextWithStructure();
+            LayeredEvaluationContext layeredContext = new LayeredEvaluationContext(null, null, null, invocation);
+
+            Value structure = invocation.asUnmodifiableMap().get("structure");
+            assertSame(structure, layeredContext.asUnmodifiableMap().get("structure"));
+            assertSame(structure, layeredContext.asMap().get("structure"));
+        }
+
+        @Test
+        void mapIsTheCallersOwn() {
+            EvaluationContext invocation = immutableContextWithStructure();
+            LayeredEvaluationContext layeredContext = new LayeredEvaluationContext(null, null, null, invocation);
+
+            Map<String, Value> map = layeredContext.asMap();
+            map.put("added", new Value("added"));
+
+            assertEquals(invocation.asUnmodifiableMap().get("structure"), map.get("structure"));
+            assertFalse(layeredContext.asUnmodifiableMap().containsKey("added"));
+            assertFalse(layeredContext.asMap().containsKey("added"));
+        }
+
+        @Test
+        void mapsIncludeHookContextAddedAfterACall() {
+            LayeredEvaluationContext layeredContext = new LayeredEvaluationContext(
+                    null, null, null, new ImmutableContext(Map.of("invocation", new Value("i"))));
+            layeredContext.asMap();
+            layeredContext.asUnmodifiableMap();
+
+            layeredContext.putHookContext(new ImmutableContext(Map.of("hook", new Value("h"))));
+
+            assertTrue(layeredContext.asMap().containsKey("hook"));
+            assertTrue(layeredContext.asUnmodifiableMap().containsKey("hook"));
+        }
+
+        @Test
+        void changingAListInTheMergedMapDoesNotChangeTheLayer() {
+            ImmutableContext api = new ImmutableContext(Map.of("roles", mutableList(new Value("admin"))));
+
+            new LayeredEvaluationContext(api, null, null, null)
+                    .asUnmodifiableMap()
+                    .get("roles")
+                    .asList()
+                    .add(new Value("added"));
+
+            assertEquals(1, api.getValue("roles").asList().size());
+            assertEquals(
+                    1,
+                    new LayeredEvaluationContext(api, null, null, null)
+                            .asUnmodifiableMap()
+                            .get("roles")
+                            .asList()
+                            .size());
+        }
+
+        @Test
+        void changingAListInNestedStructuresInTheMergedMapDoesNotChangeTheLayer() {
+            ImmutableStructure profile = new ImmutableStructure(Map.of("roles", mutableList(new Value("admin"))));
+            ImmutableContext api = new ImmutableContext(
+                    Map.of("user", new Value(new ImmutableStructure(Map.of("profile", new Value(profile))))));
+
+            new LayeredEvaluationContext(api, null, null, null)
+                    .asUnmodifiableMap()
+                    .get("user")
+                    .asStructure()
+                    .asUnmodifiableMap()
+                    .get("profile")
+                    .asStructure()
+                    .asUnmodifiableMap()
+                    .get("roles")
+                    .asList()
+                    .add(new Value("added"));
+
+            assertEquals(
+                    1,
+                    api.getValue("user")
+                            .asStructure()
+                            .getValue("profile")
+                            .asStructure()
+                            .getValue("roles")
+                            .asList()
+                            .size());
+        }
+
+        @Test
+        void mergedMapKeepsANullValue() {
+            Map<String, Value> attributes = new HashMap<>();
+            attributes.put("missing", null);
+            ImmutableContext api = new ImmutableContext(attributes);
+
+            Map<String, Value> map = new LayeredEvaluationContext(api, null, null, null).asUnmodifiableMap();
+
+            assertTrue(map.containsKey("missing"));
+            assertNull(map.get("missing"));
+        }
+
+        private Value mutableList(Value... values) {
+            return new Value(new ArrayList<>(List.of(values)));
+        }
+
+        private EvaluationContext immutableContextWithStructure() {
+            return new ImmutableContext(
+                    Map.of("structure", new Value(new ImmutableStructure(Map.of("key", new Value("value"))))));
         }
     }
 

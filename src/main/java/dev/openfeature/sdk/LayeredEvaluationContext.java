@@ -196,26 +196,59 @@ public class LayeredEvaluationContext implements EvaluationContext {
         }
 
         if (apiContext != null) {
-            map.putAll(apiContext.asMap());
+            putLayer(map, apiContext);
         }
         if (transactionContext != null) {
-            map.putAll(transactionContext.asMap());
+            putLayer(map, transactionContext);
         }
         if (clientContext != null) {
-            map.putAll(clientContext.asMap());
+            putLayer(map, clientContext);
         }
         if (invocationContext != null) {
-            map.putAll(invocationContext.asMap());
+            putLayer(map, invocationContext);
         }
         if (hookContexts != null) {
             for (int i = 0; i < hookContexts.size(); i++) {
                 EvaluationContext hookContext = hookContexts.get(i);
-                map.putAll(hookContext.asMap());
+                putLayer(map, hookContext);
             }
         }
 
         cachedMap = Collections.unmodifiableMap(map);
         return cachedMap;
+    }
+
+    // An ImmutableContext cloned its values when it was built, so the merged map shares them. Value.asList()
+    // returns the stored list, so a value that holds a list is cloned, as asMap() does. Other layers are merged
+    // from asMap().
+    private static void putLayer(Map<String, Value> map, EvaluationContext layer) {
+        if (!(layer instanceof ImmutableContext)) {
+            map.putAll(layer.asMap());
+            return;
+        }
+        layer.asUnmodifiableMap()
+                .forEach((key, value) -> map.put(key, value != null && needsClone(value) ? value.clone() : value));
+    }
+
+    // An ImmutableStructure can't change, but it can hold a list. An ImmutableContext holds no other type of
+    // structure, but one is cloned to be safe.
+    private static boolean needsClone(Value value) {
+        if (value.isList()) {
+            return true;
+        }
+        if (!value.isStructure()) {
+            return false;
+        }
+        if (!(value.asStructure() instanceof ImmutableStructure)) {
+            return true;
+        }
+        // Read the attributes directly, because asUnmodifiableMap() allocates a wrapper on every call.
+        for (Value nested : ((ImmutableStructure) value.asStructure()).attributes.values()) {
+            if (nested != null && needsClone(nested)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     @Override
