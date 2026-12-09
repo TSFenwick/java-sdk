@@ -4,9 +4,9 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import java.util.function.Function;
 
 /**
  * LayeredEvaluationContext implements EvaluationContext by layering multiple contexts:
@@ -25,9 +25,6 @@ public class LayeredEvaluationContext implements EvaluationContext {
     // Lazily computed resolved attribute map for this layered context.
     // This must be invalidated whenever the underlying layers change.
     private Map<String, Value> cachedMap;
-    // Lazily computed merge of each layer's asMap(). asMap() returns copies of this map.
-    // This must be invalidated whenever the underlying layers change.
-    private Map<String, Value> cachedCopiedMap;
 
     /**
      * Constructor for LayeredEvaluationContext.
@@ -191,12 +188,6 @@ public class LayeredEvaluationContext implements EvaluationContext {
             return cachedMap;
         }
 
-        // The cached map is read-only, so it can share the layers' values instead of copying them.
-        cachedMap = Collections.unmodifiableMap(mergeLayers(EvaluationContext::asUnmodifiableMap));
-        return cachedMap;
-    }
-
-    private HashMap<String, Value> mergeLayers(Function<EvaluationContext, Map<String, Value>> layerMap) {
         HashMap<String, Value> map;
         if (keySet != null) {
             // use helper to size the map based on expected entries
@@ -206,39 +197,93 @@ public class LayeredEvaluationContext implements EvaluationContext {
         }
 
         if (apiContext != null) {
-            map.putAll(layerMap.apply(apiContext));
+            putLayer(map, apiContext);
         }
         if (transactionContext != null) {
-            map.putAll(layerMap.apply(transactionContext));
+            putLayer(map, transactionContext);
         }
         if (clientContext != null) {
-            map.putAll(layerMap.apply(clientContext));
+            putLayer(map, clientContext);
         }
         if (invocationContext != null) {
-            map.putAll(layerMap.apply(invocationContext));
+            putLayer(map, invocationContext);
         }
         if (hookContexts != null) {
             for (int i = 0; i < hookContexts.size(); i++) {
                 EvaluationContext hookContext = hookContexts.get(i);
-                map.putAll(layerMap.apply(hookContext));
+                putLayer(map, hookContext);
             }
         }
-        return map;
+
+        cachedMap = Collections.unmodifiableMap(map);
+        return cachedMap;
+    }
+
+    // An ImmutableContext copied its values when it was built, so the merged map shares them.
+    // A value that holds a list or a mutable structure is copied, because a caller can change it.
+    // Other layers are merged from asMap().
+    private static void putLayer(Map<String, Value> map, EvaluationContext layer) {
+        if (!(layer instanceof ImmutableContext)) {
+            map.putAll(layer.asMap());
+            return;
+        }
+        layer.asUnmodifiableMap()
+                .forEach((key, value) -> map.put(key, value != null && canChange(value) ? deepCopy(value) : value));
+    }
+
+    // Value.asList() returns the stored list, and a MutableStructure has setters, so a caller can change either one.
+    // An ImmutableStructure can hold either one. A structure of another type is shared, because a copy would change
+    // its type. Value.clone() also shares it in a list. The other types that Value holds can't be changed, except
+    // a mutable Number such as AtomicLong, which Value.clone() shares too.
+    private static boolean canChange(Value value) {
+        if (value.isList()) {
+            return true;
+        }
+        if (!value.isStructure()) {
+            return false;
+        }
+        Structure structure = value.asStructure();
+        if (structure instanceof MutableStructure) {
+            return true;
+        }
+        if (!(structure instanceof ImmutableStructure)) {
+            return false;
+        }
+        // Read the attributes directly, because asUnmodifiableMap() allocates a wrapper on every call.
+        for (Value nested : ((ImmutableStructure) structure).attributes.values()) {
+            if (nested != null && canChange(nested)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    // Copies each value that canChange() accepts, at any depth, and shares the other values.
+    // Value.clone() is not enough, because it shares what a list holds.
+    private static Value deepCopy(Value value) {
+        if (value.isList()) {
+            List<Value> list = value.asList();
+            List<Value> copy = new ArrayList<>(list.size());
+            for (Value element : list) {
+                copy.add(canChange(element) ? deepCopy(element) : element);
+            }
+            return new Value(copy);
+        }
+        Structure structure = value.asStructure();
+        Map<String, Value> attributes = structure.asUnmodifiableMap();
+        Map<String, Value> copy = HashMapUtils.forEntries(attributes.size());
+        attributes.forEach(
+                (key, nested) -> copy.put(key, nested != null && canChange(nested) ? deepCopy(nested) : nested));
+        if (structure instanceof MutableStructure) {
+            return new Value(new MutableStructure(copy));
+        }
+        return new Value(ImmutableStructure.withoutCloning(copy));
     }
 
     @Override
     public Map<String, Value> asMap() {
-        if (keySet != null && keySet.isEmpty()) {
-            return new HashMap<>(0);
-        }
-
-        // Merge each layer's asMap() once per context. This can't reuse the read-only map,
-        // because that map shares the layers' values.
-        if (cachedCopiedMap == null) {
-            cachedCopiedMap = Collections.unmodifiableMap(mergeLayers(EvaluationContext::asMap));
-        }
         // Return a defensive copy so callers can't mutate our cached map.
-        return new HashMap<>(cachedCopiedMap);
+        return new HashMap<>(getResolvedMap());
     }
 
     @Override
@@ -324,6 +369,5 @@ public class LayeredEvaluationContext implements EvaluationContext {
         this.hookContexts.add(context);
         this.keySet = null;
         this.cachedMap = null;
-        this.cachedCopiedMap = null;
     }
 }

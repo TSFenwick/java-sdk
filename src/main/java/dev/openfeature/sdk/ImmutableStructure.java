@@ -37,11 +37,23 @@ public final class ImmutableStructure extends AbstractStructure {
      * @param attributes attributes.
      */
     public ImmutableStructure(Map<String, Value> attributes) {
-        super(copyAttributes(attributes, null));
+        this(attributes, true);
     }
 
     ImmutableStructure(String targetingKey, Map<String, Value> attributes) {
         super(copyAttributes(attributes, targetingKey));
+    }
+
+    private ImmutableStructure(Map<String, Value> attributes, boolean cloneValues) {
+        super(cloneValues ? copyAttributes(attributes, null) : attributes);
+    }
+
+    /**
+     * Creates a structure that keeps the given map and does not clone its values.
+     * Give it only a new map that no other code holds. Each value in the map that a caller can change must be a copy.
+     */
+    static ImmutableStructure withoutCloning(Map<String, Value> attributes) {
+        return new ImmutableStructure(attributes, false);
     }
 
     @Override

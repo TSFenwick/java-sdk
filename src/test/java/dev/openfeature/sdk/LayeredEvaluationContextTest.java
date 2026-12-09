@@ -3,12 +3,16 @@ package dev.openfeature.sdk;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import org.junit.jupiter.api.Nested;
@@ -230,17 +234,17 @@ class LayeredEvaluationContextTest {
         }
 
         @Test
-        void unmodifiableMapDoesNotCopyTheValues() {
+        void mapsShareTheValuesThatCannotChange() {
             EvaluationContext invocation = immutableContextWithStructure();
             LayeredEvaluationContext layeredContext = new LayeredEvaluationContext(null, null, null, invocation);
 
-            assertSame(
-                    invocation.asUnmodifiableMap().get("structure"),
-                    layeredContext.asUnmodifiableMap().get("structure"));
+            Value structure = invocation.asUnmodifiableMap().get("structure");
+            assertSame(structure, layeredContext.asUnmodifiableMap().get("structure"));
+            assertSame(structure, layeredContext.asMap().get("structure"));
         }
 
         @Test
-        void mapCopiesTheValues() {
+        void mapIsTheCallersOwn() {
             EvaluationContext invocation = immutableContextWithStructure();
             LayeredEvaluationContext layeredContext = new LayeredEvaluationContext(null, null, null, invocation);
 
@@ -248,20 +252,8 @@ class LayeredEvaluationContextTest {
             map.put("added", new Value("added"));
 
             assertEquals(invocation.asUnmodifiableMap().get("structure"), map.get("structure"));
-            assertNotSame(invocation.asUnmodifiableMap().get("structure"), map.get("structure"));
             assertFalse(layeredContext.asUnmodifiableMap().containsKey("added"));
-        }
-
-        @Test
-        void mapReusesTheCopiesItMade() {
-            EvaluationContext invocation = immutableContextWithStructure();
-            LayeredEvaluationContext layeredContext = new LayeredEvaluationContext(null, null, null, invocation);
-
-            Map<String, Value> first = layeredContext.asMap();
-            Map<String, Value> second = layeredContext.asMap();
-
-            assertNotSame(first, second);
-            assertSame(first.get("structure"), second.get("structure"));
+            assertFalse(layeredContext.asMap().containsKey("added"));
         }
 
         @Test
@@ -275,6 +267,168 @@ class LayeredEvaluationContextTest {
 
             assertTrue(layeredContext.asMap().containsKey("hook"));
             assertTrue(layeredContext.asUnmodifiableMap().containsKey("hook"));
+        }
+
+        @Test
+        void changingAListInTheMergedMapDoesNotChangeTheLayer() {
+            ImmutableContext api = new ImmutableContext(Map.of("roles", mutableList(new Value("admin"))));
+
+            new LayeredEvaluationContext(api, null, null, null)
+                    .asUnmodifiableMap()
+                    .get("roles")
+                    .asList()
+                    .add(new Value("added"));
+
+            assertEquals(1, api.getValue("roles").asList().size());
+            assertEquals(
+                    1,
+                    new LayeredEvaluationContext(api, null, null, null)
+                            .asUnmodifiableMap()
+                            .get("roles")
+                            .asList()
+                            .size());
+        }
+
+        @Test
+        void changingAListInNestedStructuresInTheMergedMapDoesNotChangeTheLayer() {
+            ImmutableStructure profile = new ImmutableStructure(Map.of("roles", mutableList(new Value("admin"))));
+            ImmutableContext api = new ImmutableContext(
+                    Map.of("user", new Value(new ImmutableStructure(Map.of("profile", new Value(profile))))));
+
+            new LayeredEvaluationContext(api, null, null, null)
+                    .asUnmodifiableMap()
+                    .get("user")
+                    .asStructure()
+                    .asUnmodifiableMap()
+                    .get("profile")
+                    .asStructure()
+                    .asUnmodifiableMap()
+                    .get("roles")
+                    .asList()
+                    .add(new Value("added"));
+
+            assertEquals(
+                    1,
+                    api.getValue("user")
+                            .asStructure()
+                            .getValue("profile")
+                            .asStructure()
+                            .getValue("roles")
+                            .asList()
+                            .size());
+        }
+
+        @Test
+        void copiedStructureSharesTheValuesThatCannotChange() {
+            ImmutableContext api = new ImmutableContext(Map.of(
+                    "user",
+                    new Value(new ImmutableStructure(
+                            Map.of("name", new Value("a"), "roles", mutableList(new Value("admin")))))));
+
+            Structure copy = new LayeredEvaluationContext(api, null, null, null)
+                    .asUnmodifiableMap()
+                    .get("user")
+                    .asStructure();
+
+            Structure user = api.asUnmodifiableMap().get("user").asStructure();
+            assertNotSame(user, copy);
+            assertSame(
+                    user.asUnmodifiableMap().get("name"),
+                    copy.asUnmodifiableMap().get("name"));
+        }
+
+        @Test
+        void changingAListInAListInTheMergedMapDoesNotChangeTheLayer() {
+            ImmutableContext api = new ImmutableContext(Map.of("groups", mutableList(mutableList(new Value("admin")))));
+
+            new LayeredEvaluationContext(api, null, null, null)
+                    .asUnmodifiableMap()
+                    .get("groups")
+                    .asList()
+                    .get(0)
+                    .asList()
+                    .add(new Value("added"));
+
+            assertEquals(1, api.getValue("groups").asList().get(0).asList().size());
+        }
+
+        @Test
+        void changingAListInAListInAStructureInTheMergedMapDoesNotChangeTheLayer() {
+            ImmutableContext api = new ImmutableContext(Map.of(
+                    "user",
+                    new Value(new ImmutableStructure(Map.of("groups", mutableList(mutableList(new Value("admin"))))))));
+
+            new LayeredEvaluationContext(api, null, null, null)
+                    .asUnmodifiableMap()
+                    .get("user")
+                    .asStructure()
+                    .asUnmodifiableMap()
+                    .get("groups")
+                    .asList()
+                    .get(0)
+                    .asList()
+                    .add(new Value("added"));
+
+            assertEquals(
+                    1,
+                    api.getValue("user")
+                            .asStructure()
+                            .getValue("groups")
+                            .asList()
+                            .get(0)
+                            .asList()
+                            .size());
+        }
+
+        @Test
+        void changingMutableStructuresInAListInTheMergedMapDoesNotChangeTheLayer() {
+            MutableStructure address = new MutableStructure(new HashMap<>(Map.of("city", new Value("a"))));
+            MutableStructure item = new MutableStructure(new HashMap<>(Map.of("address", new Value(address))));
+            ImmutableContext api = new ImmutableContext(Map.of("items", mutableList(new Value(item))));
+
+            Structure copy = new LayeredEvaluationContext(api, null, null, null)
+                    .asUnmodifiableMap()
+                    .get("items")
+                    .asList()
+                    .get(0)
+                    .asStructure();
+
+            assertInstanceOf(MutableStructure.class, copy);
+            ((MutableStructure) copy).add("added", "x");
+            ((MutableStructure) copy.getValue("address").asStructure()).add("added", "x");
+            assertEquals(Set.of("address"), item.keySet());
+            assertEquals(Set.of("city"), address.keySet());
+        }
+
+        @Test
+        void mergedMapSharesAStructureOfAnotherTypeInAList() {
+            ImmutableContext item = new ImmutableContext(Map.of("name", new Value("a")));
+            ImmutableContext api = new ImmutableContext(Map.of("items", mutableList(new Value(item))));
+
+            Structure merged = new LayeredEvaluationContext(api, null, null, null)
+                    .asUnmodifiableMap()
+                    .get("items")
+                    .asList()
+                    .get(0)
+                    .asStructure();
+
+            assertSame(item, merged);
+        }
+
+        @Test
+        void mergedMapKeepsANullValue() {
+            Map<String, Value> attributes = new HashMap<>();
+            attributes.put("missing", null);
+            ImmutableContext api = new ImmutableContext(attributes);
+
+            Map<String, Value> map = new LayeredEvaluationContext(api, null, null, null).asUnmodifiableMap();
+
+            assertTrue(map.containsKey("missing"));
+            assertNull(map.get("missing"));
+        }
+
+        private Value mutableList(Value... values) {
+            return new Value(new ArrayList<>(List.of(values)));
         }
 
         private EvaluationContext immutableContextWithStructure() {
